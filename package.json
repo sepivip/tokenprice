@@ -1,14 +1,21 @@
 {
-  "name": "zecprice",
+  "name": "solprice",
   "version": "1.0.0",
-  "description": "A simple app that displays the current price of ZEC (Zcash)",
+  "description": "A simple app that displays the current price of SOL (Solana)",
   "main": "app.js",
   "scripts": {
     "start": "npx serve -l 3000 .",
     "dev": "npx serve -l 3000 ."
   },
-  "keywords": ["zec", "zcash", "price", "cryptocurrency"],
+  "keywords": [
+    "sol",
+    "solana",
+    "price",
+    "cryptocurrency"
+  ],
   "author": "",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "sharp": "^0.34.5"
+  }
 }
-

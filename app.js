@@ -1,13 +1,13 @@
-// ZEC Price App
+// SOL Price App
 
 // Binance WebSocket for real-time price
-const BINANCE_WS_URL = 'wss://stream.binance.com:9443/ws/zecusdt@trade';
+const BINANCE_WS_URL = 'wss://stream.binance.com:9443/ws/solusdt@trade';
 
 // CoinGecko for initial price and historical chart data
 const API_KEY = 'CG-6CM3isvQQP4nPqrW5iVR6hdC';
 const API_BASE = 'https://pro-api.coingecko.com/api/v3';
-const COINGECKO_PRICE_URL = `${API_BASE}/simple/price?ids=zcash&vs_currencies=usd`;
-const COINGECKO_CHART_URL = `${API_BASE}/coins/zcash/market_chart?vs_currency=usd&days=365`;
+const COINGECKO_PRICE_URL = `${API_BASE}/simple/price?ids=solana&vs_currencies=usd`;
+const COINGECKO_CHART_URL = `${API_BASE}/coins/solana/market_chart?vs_currency=usd&days=365`;
 
 const headers = {
   'x-cg-pro-api-key': API_KEY
@@ -110,7 +110,7 @@ async function fetchInitialPrice() {
   try {
     const res = await fetch(COINGECKO_PRICE_URL, { headers });
     const data = await res.json();
-    return data.zcash.usd;
+    return data.solana.usd;
   } catch (err) {
     console.error('Failed to fetch initial price:', err);
     return null;
@@ -150,7 +150,7 @@ function connectPriceStream() {
     livePrice = price;
     updatePriceDisplay(formatPrice(price));
     updateChartLiveTip();
-    document.title = `$${formatPrice(price)} · ZEC`;
+    document.title = `$${formatPrice(price)} · SOL`;
   };
   
   ws.onclose = () => {
@@ -293,7 +293,7 @@ async function init() {
     previousPrice = initialPrice;
     updatePriceDisplay(formatPrice(initialPrice));
     updateChartLiveTip();
-    document.title = `$${formatPrice(initialPrice)} · ZEC`;
+    document.title = `$${formatPrice(initialPrice)} · SOL`;
   }
   
   revealUI();
@@ -306,4 +306,3 @@ init();
 
 // Refresh historical data every 5 minutes
 setInterval(refreshHistoricalData, 5 * 60 * 1000);
-

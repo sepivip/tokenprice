@@ -1,6 +1,6 @@
-# zecprice
+# solprice
 
-A simple app that displays the current price of ZEC (Zcash).
+A simple app that displays the current price of SOL (Solana).
 
 ## Setup
 
@@ -13,4 +13,3 @@ npm install
 ```bash
 npm start
 ```
-
