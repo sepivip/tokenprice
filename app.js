@@ -3,42 +3,33 @@
 // Binance WebSocket for real-time price
 const BINANCE_WS_URL = 'wss://stream.binance.com:9443/ws/solusdt@trade';
 
-// CoinGecko for initial price and historical chart data
+// CoinGecko for initial price
 const API_KEY = 'CG-6CM3isvQQP4nPqrW5iVR6hdC';
 const API_BASE = 'https://pro-api.coingecko.com/api/v3';
 const COINGECKO_PRICE_URL = `${API_BASE}/simple/price?ids=solana&vs_currencies=usd`;
-const COINGECKO_CHART_URL = `${API_BASE}/coins/solana/market_chart?vs_currency=usd&days=365`;
+
+// Helius RPC for blocks
+const HELIUS_RPC_URL = 'https://aloysia-p3gaeo-fast-mainnet.helius-rpc.com';
 
 const headers = {
   'x-cg-pro-api-key': API_KEY
 };
 
 const priceEl = document.getElementById('price');
-const chartCanvas = document.getElementById('chart');
-const liveIndicator = document.getElementById('live-indicator');
 const container = document.querySelector('.container');
 const splash = document.getElementById('splash');
+const streamTrack = document.getElementById('stream-track');
 
-let chart = null;
-let historicalData = null;  // CoinGecko data
-let livePrice = null;       // Current Binance price
-let previousPrice = null;   // For tracking direction
-let isReady = false;        // Has first price loaded?
+let livePrice = null;
+let previousPrice = null;
+let isReady = false;
+let lastBlockSlot = null;
 
-// Update live indicator position
-function updateLiveIndicator() {
-  if (!chart || !chart.data.datasets[0].data.length) return;
-  
-  const meta = chart.getDatasetMeta(0);
-  const lastPoint = meta.data[meta.data.length - 1];
-  
-  if (lastPoint) {
-    liveIndicator.style.left = `${lastPoint.x}px`;
-    liveIndicator.style.top = `${lastPoint.y}px`;
-  }
-}
+// Block queue: { txCount, slot, deltaMs }
+let blockQueue = [];
+let isProcessing = false;
+let isPolling = false;
 
-// Format price with commas and 2 decimal places
 function formatPrice(price) {
   return price.toLocaleString('en-US', {
     minimumFractionDigits: 2,
@@ -46,10 +37,8 @@ function formatPrice(price) {
   });
 }
 
-// Current displayed characters
 let currentChars = [];
 
-// Create rolling digit HTML
 function createDigitSlot(char, index) {
   const slot = document.createElement('span');
   slot.className = 'digit-slot';
@@ -58,7 +47,6 @@ function createDigitSlot(char, index) {
   const roll = document.createElement('span');
   roll.className = 'digit-roll';
   
-  // For digits, create a column of 0-9
   if (/\d/.test(char)) {
     for (let i = 0; i <= 9; i++) {
       const span = document.createElement('span');
@@ -67,7 +55,6 @@ function createDigitSlot(char, index) {
     }
     roll.style.transform = `translateY(-${parseInt(char) * (100 / 10)}%)`;
   } else {
-    // For non-digits (comma, period), just show the character
     const span = document.createElement('span');
     span.textContent = char;
     roll.appendChild(span);
@@ -77,11 +64,9 @@ function createDigitSlot(char, index) {
   return slot;
 }
 
-// Update price with rolling animation
 function updatePriceDisplay(newPrice) {
   const newChars = newPrice.split('');
   
-  // If structure changed (different length), rebuild
   if (newChars.length !== currentChars.length) {
     priceEl.innerHTML = '';
     newChars.forEach((char, i) => {
@@ -91,7 +76,6 @@ function updatePriceDisplay(newPrice) {
     return;
   }
   
-  // Update only changed digits with roll animation
   const slots = priceEl.querySelectorAll('.digit-slot');
   newChars.forEach((char, i) => {
     if (char !== currentChars[i]) {
@@ -105,7 +89,6 @@ function updatePriceDisplay(newPrice) {
   currentChars = newChars;
 }
 
-// Fetch initial price from CoinGecko
 async function fetchInitialPrice() {
   try {
     const res = await fetch(COINGECKO_PRICE_URL, { headers });
@@ -117,7 +100,6 @@ async function fetchInitialPrice() {
   }
 }
 
-// Reveal the UI
 function revealUI() {
   if (isReady) return;
   isReady = true;
@@ -127,7 +109,6 @@ function revealUI() {
   }, 1300);
 }
 
-// Connect to Binance WebSocket for real-time price updates
 function connectPriceStream() {
   const ws = new WebSocket(BINANCE_WS_URL);
   
@@ -135,91 +116,286 @@ function connectPriceStream() {
     const trade = JSON.parse(event.data);
     const price = parseFloat(trade.p);
     
-    // Flash color on price change
     if (previousPrice !== null && price !== previousPrice) {
       priceEl.classList.remove('flash-up', 'flash-down');
       void priceEl.offsetWidth;
       priceEl.classList.add(price > previousPrice ? 'flash-up' : 'flash-down');
-      
-      setTimeout(() => {
-        priceEl.classList.remove('flash-up', 'flash-down');
-      }, 600);
+      setTimeout(() => priceEl.classList.remove('flash-up', 'flash-down'), 600);
     }
     
     previousPrice = price;
     livePrice = price;
     updatePriceDisplay(formatPrice(price));
-    updateChartLiveTip();
     document.title = `$${formatPrice(price)} · SOL`;
   };
   
-  ws.onclose = () => {
-    setTimeout(connectPriceStream, 1000);
-  };
-  
-  ws.onerror = (err) => {
-    console.error('WebSocket error:', err);
-    ws.close();
-  };
+  ws.onclose = () => setTimeout(connectPriceStream, 1000);
+  ws.onerror = () => ws.close();
 }
 
-// Fetch 1 year chart data
-async function fetchChartData() {
+// Batch fetch block info (tx count + blockTime)
+async function fetchBlockInfo(slots) {
+  if (slots.length === 0) return [];
+  
+  try {
+    const requests = slots.map((slot, i) => ({
+      jsonrpc: '2.0',
+      id: i,
+      method: 'getBlock',
+      params: [slot, { 
+        encoding: 'json',
+        transactionDetails: 'signatures',
+        rewards: false,
+        maxSupportedTransactionVersion: 0
+      }]
+    }));
+    
+    const res = await fetch(HELIUS_RPC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requests)
+    });
+    const data = await res.json();
+    
+    // Sort by id to maintain order
+    const sorted = Array.isArray(data) ? data.sort((a, b) => a.id - b.id) : [data];
+    
+    return sorted.map(d => ({
+      txCount: d.result?.signatures?.length || 0,
+      blockTime: d.result?.blockTime || null
+    }));
+  } catch (e) {
+    return slots.map(() => ({ txCount: 0, blockTime: null }));
+  }
+}
+
+// Add a stream block
+function addStreamBlock(txCount) {
+  const block = document.createElement('div');
+  block.className = 'stream-block';
+  
+  // Normalize tx count with sqrt scale for better low-end granularity
+  const tx = txCount || 500;
+  const linear = Math.min(Math.max(tx / 4000, 0), 1);
+  const normalized = Math.sqrt(linear); // sqrt spreads out lower values
+  
+  // Opacity: 0.15 - 0.65 (muted brightness for larger blocks)
+  const opacity = 0.15 + normalized * 0.5;
+  block.style.setProperty('--block-opacity', opacity);
+  
+  // Size: 3.5px - 12.5px (25% smaller)
+  const size = 3.5 + normalized * 9;
+  block.style.setProperty('--block-size', `${size}px`);
+  
+  streamTrack.appendChild(block);
+  setTimeout(() => block.remove(), 8500);
+}
+
+// Process queue with real slot-based timing
+async function processQueue() {
+  if (isProcessing) return;
+  isProcessing = true;
+  
+  while (true) {
+    if (blockQueue.length > 0) {
+      const block = blockQueue.shift();
+      
+      // Wait the delta BEFORE adding the block (time since previous block)
+      if (block.deltaMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, block.deltaMs));
+      }
+      
+      addStreamBlock(block.txCount);
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
+}
+
+// Poll for new blocks
+async function pollForNewBlocks() {
+  if (isPolling) return;
+  isPolling = true;
+  
+  try {
+    const slotRes = await fetch(HELIUS_RPC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getSlot',
+        params: [{ commitment: 'finalized' }]
+      })
+    });
+    const slotData = await slotRes.json();
+    const targetSlot = slotData.result - 10;
+    
+    if (lastBlockSlot === null) {
+      lastBlockSlot = targetSlot;
+      return;
+    }
+    
+    if (targetSlot <= lastBlockSlot) return;
+    
+    const blocksRes = await fetch(HELIUS_RPC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'getBlocks',
+        params: [lastBlockSlot + 1, targetSlot, { commitment: 'finalized' }]
+      })
+    });
+    const blocksData = await blocksRes.json();
+    const newBlockSlots = blocksData.result || [];
+    
+    if (newBlockSlots.length === 0) {
+      lastBlockSlot = targetSlot;
+      return;
+    }
+    
+    // Batch fetch block info (txCount + blockTime)
+    const blockInfos = await fetchBlockInfo(newBlockSlots);
+    
+    // Process blocks with real blockTime deltas (second-level)
+    let prevBlockTime = null;
+    
+    for (let i = 0; i < newBlockSlots.length; i++) {
+      const slot = newBlockSlots[i];
+      const { txCount, blockTime } = blockInfos[i];
+      
+      // Calculate delta from blockTime (seconds → ms)
+      let deltaMs = 0;
+      if (prevBlockTime !== null && blockTime !== null) {
+        deltaMs = (blockTime - prevBlockTime) * 1000;
+      }
+      
+      if (txCount > 0) {
+        blockQueue.push({
+          txCount,
+          slot,
+          deltaMs
+        });
+      }
+      
+      if (blockTime !== null) prevBlockTime = blockTime;
+      lastBlockSlot = slot;
+    }
+  } catch (err) {
+    console.error('Poll error:', err);
+  } finally {
+    isPolling = false;
+  }
+}
+
+// Fetch initial blocks
+async function fetchInitialBlocks() {
+  try {
+    const slotRes = await fetch(HELIUS_RPC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getSlot',
+        params: [{ commitment: 'finalized' }]
+      })
+    });
+    const slotData = await slotRes.json();
+    const currentSlot = slotData.result;
+    
+    const blocksRes = await fetch(HELIUS_RPC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'getBlocks',
+        params: [currentSlot - 20, currentSlot - 10, { commitment: 'finalized' }]
+      })
+    });
+    const blocksData = await blocksRes.json();
+    const blockSlots = (blocksData.result || []).slice(-10);
+    
+    if (blockSlots.length > 0) {
+      lastBlockSlot = blockSlots[blockSlots.length - 1];
+      
+      // Batch fetch block info (txCount + blockTime)
+      const blockInfos = await fetchBlockInfo(blockSlots);
+      
+      let prevBlockTime = null;
+      
+      for (let i = 0; i < blockSlots.length; i++) {
+        const slot = blockSlots[i];
+        const { txCount, blockTime } = blockInfos[i];
+        
+        // Calculate delta from blockTime (seconds → ms)
+        let deltaMs = 0;
+        if (prevBlockTime !== null && blockTime !== null) {
+          deltaMs = (blockTime - prevBlockTime) * 1000;
+        }
+        
+        if (txCount > 0) {
+          blockQueue.push({
+            txCount,
+            slot,
+            deltaMs
+          });
+        }
+        
+        if (blockTime !== null) prevBlockTime = blockTime;
+      }
+    }
+  } catch (err) {
+    console.error('Initial blocks error:', err);
+  }
+}
+
+// Chart functionality
+const COINGECKO_CHART_URL = `${API_BASE}/coins/solana/market_chart?vs_currency=usd&days=1`;
+let chart = null;
+let historicalData = [];
+let showingChart = true; // Chart is default view
+
+async function fetchHistoricalData() {
   try {
     const res = await fetch(COINGECKO_CHART_URL, { headers });
     const data = await res.json();
-    historicalData = data.prices; // [[timestamp, price], ...]
+    historicalData = data.prices || [];
     return historicalData;
   } catch (err) {
     console.error('Failed to fetch chart data:', err);
-    return null;
+    return [];
   }
 }
 
-// Get chart data with live tip appended
-function getChartDataWithLiveTip() {
-  if (!historicalData) return { labels: [], data: [] };
+function initChart() {
+  const ctx = document.getElementById('chart').getContext('2d');
   
-  const labels = historicalData.map(p => new Date(p[0]));
-  const data = historicalData.map(p => p[1]);
+  const prices = historicalData.map(p => p[1]);
+  const labels = historicalData.map(p => {
+    const d = new Date(p[0]);
+    return d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0');
+  });
   
-  // Append live price as the rightmost point
-  if (livePrice !== null) {
-    labels.push(new Date());
-    data.push(livePrice);
-  }
+  // Create gradient fill
+  const gradient = ctx.createLinearGradient(0, 0, 0, 160);
+  gradient.addColorStop(0, 'rgba(255, 255, 255, 0.15)');
+  gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
   
-  return { labels, data };
-}
-
-// Update just the live tip of the chart (called on every price update)
-function updateChartLiveTip() {
-  if (!chart || !historicalData) return;
-  
-  const { labels, data } = getChartDataWithLiveTip();
-  chart.data.labels = labels;
-  chart.data.datasets[0].data = data;
-  chart.update('none');
-  updateLiveIndicator();
-}
-
-// Initialize chart with historical data
-async function initChart() {
-  await fetchChartData();
-  if (!historicalData) return;
-
-  const { labels, data } = getChartDataWithLiveTip();
-
-  chart = new Chart(chartCanvas, {
+  chart = new Chart(ctx, {
     type: 'line',
     data: {
       labels,
       datasets: [{
-        data,
-        borderColor: '#fff',
+        data: prices,
+        borderColor: 'rgba(255, 255, 255, 0.4)',
         borderWidth: 1.5,
-        fill: false,
-        tension: 0.1,
+        fill: true,
+        backgroundColor: gradient,
+        tension: 0.4,
         pointRadius: 0,
         pointHoverRadius: 0
       }]
@@ -227,82 +403,144 @@ async function initChart() {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      interaction: {
-        intersect: false,
-        mode: 'index'
-      },
       plugins: {
         legend: { display: false },
-        tooltip: {
-          enabled: true,
-          backgroundColor: '#000',
-          borderColor: '#333',
-          borderWidth: 1,
-          titleColor: '#666',
-          bodyColor: '#fff',
-          titleFont: { family: "'Inter', sans-serif", size: 11, weight: '400' },
-          bodyFont: { family: "'Inter', sans-serif", size: 14, weight: '300' },
-          padding: 12,
-          displayColors: false,
-          callbacks: {
-            title: (items) => {
-              const date = new Date(items[0].label);
-              return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-            },
-            label: (item) => {
-              return '$' + item.raw.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            }
-          }
-        }
+        tooltip: { enabled: false }
       },
       scales: {
-        x: {
+        x: { display: false },
+        y: { 
           display: false,
-          grid: { display: false }
-        },
-        y: {
-          display: false,
-          grid: { display: false }
+          beginAtZero: false
+        }
+      },
+      elements: {
+        line: {
+          capBezierPoints: true
         }
       },
       animation: {
-        duration: 0,
-        onComplete: updateLiveIndicator
+        duration: 800,
+        easing: 'easeOutQuart',
+        onComplete: positionLiveIndicator
       }
     }
   });
 }
 
-// Refresh historical data periodically
-async function refreshHistoricalData() {
-  await fetchChartData();
-  updateChartLiveTip();
+function positionLiveIndicator() {
+  if (!chart) return;
+  
+  const meta = chart.getDatasetMeta(0);
+  const lastPoint = meta.data[meta.data.length - 1];
+  
+  if (lastPoint) {
+    const indicator = document.getElementById('live-indicator');
+    const chartContainer = document.getElementById('chart-container');
+    const containerHeight = chartContainer.offsetHeight;
+    
+    // Position at the Y coordinate of the last data point
+    indicator.style.top = `${lastPoint.y}px`;
+    indicator.style.transform = 'translateY(-50%)';
+  }
 }
 
-// Initial load
-async function init() {
-  // Fetch initial price and chart data in parallel
-  const [initialPrice] = await Promise.all([
-    fetchInitialPrice(),
-    initChart()
-  ]);
+function shatterBlocks() {
+  const blocks = streamTrack.querySelectorAll('.stream-block');
+  const blockArray = Array.from(blocks);
   
-  // Show initial price and reveal UI
+  // Sort by position (right to left) for cascading effect
+  blockArray.sort((a, b) => {
+    const aRect = a.getBoundingClientRect();
+    const bRect = b.getBoundingClientRect();
+    return bRect.left - aRect.left;
+  });
+  
+  blockArray.forEach((block, i) => {
+    // Gentle, floaty shatter directions
+    const x = (Math.random() - 0.5) * 60;
+    const y = -20 - Math.random() * 40; // Float upward
+    
+    block.style.setProperty('--shatter-x', `${x}px`);
+    block.style.setProperty('--shatter-y', `${y}px`);
+    block.style.animationDelay = `${i * 40}ms`;
+    block.classList.add('shatter');
+  });
+  
+  // Clear after animation
+  setTimeout(() => {
+    streamTrack.innerHTML = '';
+  }, 1200);
+}
+
+async function toggleView() {
+  const blockStream = document.getElementById('block-stream');
+  const chartContainer = document.getElementById('chart-container');
+  const toggleBtn = document.getElementById('toggle-btn');
+  
+  if (!showingChart) {
+    // Switch to chart - graceful transition
+    shatterBlocks();
+    
+    // Load chart data while animating
+    if (!chart) {
+      fetchHistoricalData().then(() => initChart());
+    }
+    
+    setTimeout(() => {
+      blockStream.classList.add('hidden');
+    }, 600);
+    
+    setTimeout(() => {
+      chartContainer.classList.add('visible');
+      toggleBtn.textContent = 'show blocks';
+    }, 700);
+    
+    showingChart = true;
+  } else {
+    // Switch to blocks - smooth fade
+    chartContainer.classList.remove('visible');
+    
+    setTimeout(() => {
+      blockStream.classList.remove('hidden');
+      toggleBtn.textContent = 'show chart';
+    }, 500);
+    
+    showingChart = false;
+  }
+}
+
+async function init() {
+  const initialPrice = await fetchInitialPrice();
+  
   if (initialPrice !== null) {
     livePrice = initialPrice;
     previousPrice = initialPrice;
     updatePriceDisplay(formatPrice(initialPrice));
-    updateChartLiveTip();
     document.title = `$${formatPrice(initialPrice)} · SOL`;
   }
   
-  revealUI();
+  // Set initial state: chart visible, blocks hidden
+  document.getElementById('block-stream').classList.add('hidden');
+  document.getElementById('chart-container').classList.add('visible');
+  document.getElementById('toggle-btn').textContent = 'show blocks';
   
-  // Connect WebSocket for live updates
+  // Load chart data
+  await fetchHistoricalData();
+  initChart();
+  
+  // Reveal UI
+  revealUI();
   connectPriceStream();
+  processQueue();
+  
+  // Load blocks in background (ready for when user switches)
+  fetchInitialBlocks().then(() => {
+    setInterval(pollForNewBlocks, 500);
+  });
+  
+  // Toggle button
+  document.getElementById('toggle-btn').addEventListener('click', toggleView);
 }
 
 init();
-
-// Refresh historical data every 5 minutes
-setInterval(refreshHistoricalData, 5 * 60 * 1000);

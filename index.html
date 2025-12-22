@@ -35,10 +35,17 @@
       <div class="price-wrapper">
         <span class="currency">$</span><span class="price" id="price"></span>
       </div>
-      <div class="chart-container">
-        <canvas id="chart"></canvas>
-        <div class="live-indicator" id="live-indicator"></div>
+      <div class="visualization">
+        <div class="block-stream" id="block-stream">
+          <div class="stream-line"></div>
+          <div class="stream-track" id="stream-track"></div>
+        </div>
+        <div class="chart-container" id="chart-container">
+          <canvas id="chart"></canvas>
+          <div class="live-indicator" id="live-indicator"></div>
+        </div>
       </div>
+      <button class="toggle-btn" id="toggle-btn">show chart</button>
     </div>
   </main>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
