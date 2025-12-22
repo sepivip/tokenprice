@@ -155,7 +155,19 @@ async function fetchBlockInfo(slots) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requests)
     });
+    
+    // Check for rate limit
+    if (res.status === 429) {
+      console.error('RATE LIMITED: fetchBlockInfo returned 429');
+      return slots.map(() => ({ txCount: 0, blockTime: null }));
+    }
+    
     const data = await res.json();
+    
+    // Check for rate limit error in response
+    if (data.error && data.error.code === 429) {
+      console.error('RATE LIMITED: fetchBlockInfo error in response', data.error);
+    }
     
     // Sort by id to maintain order
     const sorted = Array.isArray(data) ? data.sort((a, b) => a.id - b.id) : [data];
@@ -165,6 +177,7 @@ async function fetchBlockInfo(slots) {
       blockTime: d.result?.blockTime || null
     }));
   } catch (e) {
+    console.error('fetchBlockInfo error:', e);
     return slots.map(() => ({ txCount: 0, blockTime: null }));
   }
 }
@@ -228,7 +241,18 @@ async function pollForNewBlocks() {
         params: [{ commitment: 'finalized' }]
       })
     });
+    
+    if (slotRes.status === 429) {
+      console.error('RATE LIMITED: getSlot returned 429');
+      return;
+    }
+    
     const slotData = await slotRes.json();
+    
+    if (slotData.error) {
+      console.error('RPC ERROR: getSlot', slotData.error);
+      return;
+    }
     const targetSlot = slotData.result - 10;
     
     if (lastBlockSlot === null) {
@@ -248,7 +272,19 @@ async function pollForNewBlocks() {
         params: [lastBlockSlot + 1, targetSlot, { commitment: 'finalized' }]
       })
     });
+    
+    if (blocksRes.status === 429) {
+      console.error('RATE LIMITED: getBlocks returned 429');
+      return;
+    }
+    
     const blocksData = await blocksRes.json();
+    
+    if (blocksData.error) {
+      console.error('RPC ERROR: getBlocks', blocksData.error);
+      return;
+    }
+    
     const newBlockSlots = blocksData.result || [];
     
     if (newBlockSlots.length === 0) {
